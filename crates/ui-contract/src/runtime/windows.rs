@@ -142,6 +142,9 @@ pub(crate) struct Record {
     hidden: bool,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
+    /// The touch contacts that are down as the viewport's events left the input hook. A pen arrives as touches on
+    /// Windows, so this holds the pen's contact too.
+    touches_down: Vec<egui::TouchId>,
     /// Whether the user can resize the window; unknown for a window not opened by `show_viewport`.
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
@@ -348,7 +351,8 @@ fn size_changed(before: egui::Vec2, now: egui::Vec2) -> bool {
 /// released once, at the pointer's last position in the frame: the window never received its release, and a release at
 /// the press position would be a click. Where the system tells nothing, nothing is released. Reads only the raw input,
 /// the system's pointer, button and modifier state, the injected holds and the viewport's record. Returns whether it
-/// added an event.
+/// added an event. While a touch contact is down, the system's buttons are not read: the press egui holds then comes
+/// from the touch (a pen arrives as touches on Windows), and no mouse button the system reports stands for it.
 pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     let viewport = input.viewport_id;
     replay_caption_events(ctx, viewport, input);
@@ -369,8 +373,14 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
         let modifiers = egui::Modifiers { command, mac_cmd: command && mac, ctrl: command && !mac, ..egui::Modifiers::NONE };
         input.events.push(egui::Event::ModifiersChanged(modifiers));
     }
+    // A press that a touch or pen contact holds is no mouse button: Windows reports its buttons up throughout the
+    // contact, so the system's buttons say nothing about it.
+    let touching = PerViewport::<Record>::with(ctx, viewport, |record| {
+        raw_input::follow_touches(&input.events, &mut record.touches_down);
+        !record.touches_down.is_empty()
+    });
     let lost: Vec<egui::PointerButton> = match buttons {
-        Some(held) if no_button_event => {
+        Some(held) if no_button_event && !touching => {
             let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());
             down.into_iter().filter(|button| !held.contains(held_of(*button)) && !injected::held_button(ctx, viewport, *button)).collect()
         }
